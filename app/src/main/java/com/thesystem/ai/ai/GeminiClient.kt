@@ -3,6 +3,7 @@ package com.thesystem.ai.ai
 import com.thesystem.ai.data.db.ApiKeyDao
 import com.thesystem.ai.security.KeyVault
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.*
@@ -19,7 +20,7 @@ import kotlin.coroutines.resumeWithException
 
 enum class Kind { NO_KEY, INVALID_KEY, RATE_LIMIT, QUOTA, NETWORK, MODEL, API, BLOCKED }
 
-class GeminiException(val kind: Kind, val detail: String = "") : Exception("$kind: $detail")
+class GeminiException(val kind: Kind, val detail: String = "", val code: Int = 0) : Exception("$kind: $detail")
 
 private suspend fun Call.await(): Response = suspendCancellableCoroutine { c ->
     c.invokeOnCancellation { cancel() }   // lets the "stop generation" button abort the HTTP request
@@ -56,6 +57,35 @@ class GeminiClient @Inject constructor(private val keyDao: ApiKeyDao, private va
         return out
     }
 
+    private fun isTransient(e: GeminiException) = e.code == 500 || e.code == 503 || e.code == 504
+
+    private suspend fun callOnce(model: String, secret: String, body: JSONObject): JSONObject {
+        val req = Request.Builder().url("$base/models/$model:generateContent")
+            .header("x-goog-api-key", secret)   // header, not URL: keys never appear in URLs or logs
+            .post(body.toString().toRequestBody(jsonType)).build()
+        return exec(req)
+    }
+
+    /** Retries temporary server-side failures (503 "high demand", 500, 504) with a short backoff. */
+    private suspend fun callWithRetry(model: String, secret: String, body: JSONObject): JSONObject {
+        var attempt = 0
+        while (true) {
+            try { return callOnce(model, secret, body) }
+            catch (e: GeminiException) {
+                if (!isTransient(e) || ++attempt >= 3) throw e
+                delay(1500L * attempt)
+            }
+        }
+    }
+
+    /** Other free-tier Gemini models (flash / flash-lite only, no pro or preview) to try when the chosen one is overloaded. */
+    private suspend fun fallbackModels(secret: String, current: String): List<String> {
+        val bad = listOf("image", "tts", "live", "embedding", "exp", "audio", "robotics", "computer", "gemma", "aqa", "learnlm", "pro", "preview")
+        val all = try { listModels(secret) } catch (e: GeminiException) { return emptyList() }
+        val cands = all.filter { it != current && it.startsWith("gemini") && bad.none { b -> it.contains(b) } }
+        return (cands.filter { it.contains("flash") && !it.contains("lite") } + cands.filter { it.contains("lite") }).take(2)
+    }
+
     /** Sends the request with the best available key; falls over to the next enabled key only when a key itself fails. */
     suspend fun generate(model: String, body: JSONObject): JSONObject {
         val keys = keyDao.enabledOrdered()
@@ -64,14 +94,24 @@ class GeminiClient @Inject constructor(private val keyDao: ApiKeyDao, private va
         for (k in keys) {
             val secret = vault.get(k.id) ?: continue
             try {
-                val req = Request.Builder().url("$base/models/$model:generateContent")
-                    .header("x-goog-api-key", secret)   // header, not URL: keys never appear in URLs or logs
-                    .post(body.toString().toRequestBody(jsonType)).build()
-                val r = exec(req)
+                val r = try {
+                    callWithRetry(model, secret, body)
+                } catch (e: GeminiException) {
+                    if (!isTransient(e)) throw e
+                    // The chosen model is overloaded: try other available models before giving up.
+                    var found: JSONObject? = null
+                    var err: GeminiException = e
+                    for (m in fallbackModels(secret, model)) {
+                        try { found = callWithRetry(m, secret, body); break }
+                        catch (e2: GeminiException) { if (!isTransient(e2)) throw e2; err = e2 }
+                    }
+                    found ?: throw GeminiException(Kind.API, "الخدمة مزدحمة حاليًا، حاول بعد قليل.", err.code)
+                }
                 keyDao.setStatus(k.id, "OK", System.currentTimeMillis(), null)
                 return r
             } catch (e: GeminiException) {
                 last = e
+                if (isTransient(e)) throw e   // server overload says nothing about the key itself
                 keyDao.setStatus(k.id, statusOf(e.kind), System.currentTimeMillis(), e.kind.name)
                 if (e.kind == Kind.INVALID_KEY || e.kind == Kind.RATE_LIMIT || e.kind == Kind.QUOTA) continue
                 throw e
@@ -106,6 +146,6 @@ class GeminiClient @Inject constructor(private val keyDao: ApiKeyDao, private va
             code == 429 -> if (msg.contains("quota", true)) Kind.QUOTA else Kind.RATE_LIMIT
             else -> Kind.API
         }
-        return GeminiException(kind, msg)
+        return GeminiException(kind, msg, code)
     }
 }

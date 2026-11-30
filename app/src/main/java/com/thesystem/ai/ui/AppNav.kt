@@ -57,7 +57,8 @@ fun AppNav() {
             }
         }
     ) { inner ->
-        NavHost(nav, startDestination = "home", modifier = Modifier.padding(bottom = inner.calculateBottomPadding())) {
+        NavHost(nav, startDestination = "home", modifier = Modifier.padding(bottom = inner.calculateBottomPadding())
+            .consumeWindowInsets(PaddingValues(bottom = inner.calculateBottomPadding()))) {
             composable("home") { HomeScreen(onOpen = { go(it) }) }
             composable("chat") { ChatScreen() }
             composable("tasks") { TasksScreen() }

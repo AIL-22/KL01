@@ -6,23 +6,37 @@ import android.content.Intent
 import com.thesystem.ai.R
 import com.thesystem.ai.data.db.ReminderDao
 import com.thesystem.ai.security.AppSettings
-import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import javax.inject.Inject
 
-@AndroidEntryPoint
+// Hilt entry point: avoids @AndroidEntryPoint + super.onReceive(), which fails to compile in Kotlin
+// ("Abstract member cannot be accessed directly").
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface ReceiverEntryPoint {
+    fun dao(): ReminderDao
+    fun notifier(): Notifier
+    fun scheduler(): ReminderScheduler
+    fun settings(): AppSettings
+}
+
+private fun entryPoint(context: Context): ReceiverEntryPoint =
+    EntryPointAccessors.fromApplication(context.applicationContext, ReceiverEntryPoint::class.java)
+
 class ReminderReceiver : BroadcastReceiver() {
-    @Inject lateinit var dao: ReminderDao
-    @Inject lateinit var notifier: Notifier
-    @Inject lateinit var scheduler: ReminderScheduler
-    @Inject lateinit var settings: AppSettings
-
     override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
         val id = intent.getLongExtra("id", -1)
         if (id < 0) return
+        val ep = entryPoint(context)
+        val dao = ep.dao()
+        val notifier = ep.notifier()
+        val scheduler = ep.scheduler()
+        val settings = ep.settings()
         val pr = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -43,13 +57,10 @@ class ReminderReceiver : BroadcastReceiver() {
     }
 }
 
-@AndroidEntryPoint
 class BootReceiver : BroadcastReceiver() {
-    @Inject lateinit var scheduler: ReminderScheduler
-
     override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val scheduler = entryPoint(context).scheduler()
         val pr = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try { scheduler.rescheduleAll() } finally { pr.finish() }

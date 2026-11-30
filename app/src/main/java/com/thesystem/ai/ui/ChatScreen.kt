@@ -204,7 +204,7 @@ fun ChatScreen(vm: ChatViewModel = hiltViewModel()) {
         IconButton(onClick = { showHistory = true }) { Icon(Icons.Default.History, stringResource(R.string.chat_history)) }
         IconButton(onClick = { vm.newChat() }) { Icon(Icons.Default.AddComment, stringResource(R.string.chat_new)) }
     }) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
+        Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()).imePadding()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (messages.isEmpty()) item { EmptyHint(stringResource(R.string.chat_empty)) }
                 items(messages, key = { it.id }) { m -> Bubble(m, onRetry = { vm.retry(m) }) }

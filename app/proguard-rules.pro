@@ -1,0 +1,3 @@
+-keep class com.thesystem.ai.data.db.** { *; }
+-keep class com.thesystem.ai.domain.BackupFile { *; }
+-dontwarn com.gemalto.jp2.**

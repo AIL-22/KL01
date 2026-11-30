@@ -83,6 +83,7 @@ class ChatViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { conversationId.value = convDao.latest()?.id ?: convDao.insert(ConversationEntity()) }
+        viewModelScope.launch(Dispatchers.IO) { engine.warmUp() }
     }
 
     fun acceptConsent() { viewModelScope.launch { settings.set(Pref.CONSENT, true) } }
@@ -138,7 +139,7 @@ class ChatViewModel @Inject constructor(
     private fun online(): Boolean {
         val cm = app.getSystemService(ConnectivityManager::class.java)
         val c = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
-        return c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)   // VALIDATED can be false on networks that block Google's connectivity check, which wrongly queued messages as offline
     }
 
     private fun run(mid: Long) {
